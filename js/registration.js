@@ -110,10 +110,17 @@ document.addEventListener("DOMContentLoaded", () => {
           window.location.href = "login.php"
         }, 1500)
       } else {
-        console.log("[v0] Registration failed:", data.message)
+        console.log("[v0] Registration failed:", data)
         submitBtn.disabled = false
         submitBtn.textContent = "Create Account"
-        alert(data.message || "Registration failed. Please try again.")
+        
+        // Display field-specific errors
+        if (data.errors && Object.keys(data.errors).length > 0) {
+          const errorMessages = Object.values(data.errors).join("\n")
+          alert("Registration failed:\n\n" + errorMessages)
+        } else {
+          alert(data.message || "Registration failed. Please try again.")
+        }
       }
     } catch (error) {
       console.error("[v0] Error during registration:", error)

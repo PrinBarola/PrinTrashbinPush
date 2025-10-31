@@ -14,6 +14,88 @@ if ($janitors_result) {
         $janitors[] = $row;
     }
 }
+
+// --- ADDED: POST handler for add_bin and GET handler for AJAX loading ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'add_bin') {
+    try {
+        $bin_code = $_POST['bin_code'] ?? '';
+        $location = $_POST['location'] ?? '';
+        $type = $_POST['bin_type'] ?? '';
+        $capacity = $_POST['capacity'] ?? '';
+        $status = $_POST['status'] ?? '';
+        $assigned_to = $_POST['assigned_janitor'] ?? null;
+        if ($assigned_to === '') $assigned_to = null;
+
+        if (empty($bin_code) || empty($location) || empty($type) || empty($status)) {
+            throw new Exception('Required fields are missing');
+        }
+
+        $stmt = $conn->prepare("INSERT INTO bins (bin_code, location, type, capacity, status, assigned_to, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())");
+        if (!$stmt) throw new Exception($conn->error);
+        $stmt->bind_param("ssssss", $bin_code, $location, $type, $capacity, $status, $assigned_to);
+        if (!$stmt->execute()) {
+            throw new Exception($stmt->error);
+        }
+        $new_bin_id = $stmt->insert_id;
+        $stmt->close();
+
+        $stmt = $conn->prepare("SELECT b.*, CONCAT(u.first_name, ' ', u.last_name) AS janitor_name FROM bins b LEFT JOIN users u ON b.assigned_to = u.user_id WHERE b.bin_id = ?");
+        $stmt->bind_param("i", $new_bin_id);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $new_bin = $result->fetch_assoc();
+        $stmt->close();
+
+        header('Content-Type: application/json');
+        echo json_encode(['success' => true, 'bin' => $new_bin]);
+        exit;
+    } catch (Exception $e) {
+        header('Content-Type: application/json');
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+        exit;
+    }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['action'] === 'load_bins') {
+    $filter = $_GET['filter'] ?? 'all';
+
+    $bins_query = "SELECT bins.*, CONCAT(u.first_name, ' ', u.last_name) AS janitor_name FROM bins LEFT JOIN users u ON bins.assigned_to = u.user_id";
+    if ($filter !== 'all') {
+        $bins_query .= " WHERE bins.status = ?";
+    }
+    $bins_query .= " ORDER BY bins.created_at DESC";
+
+    $stmt = $conn->prepare($bins_query);
+    if (!$stmt) {
+        header('Content-Type: application/json');
+        echo json_encode(['success' => false, 'error' => $conn->error]);
+        exit;
+    }
+    if ($filter !== 'all') {
+        $stmt->bind_param('s', $filter);
+    }
+    $stmt->execute();
+    $result = $stmt->get_result();
+
+    $bins = [];
+    while ($row = $result->fetch_assoc()) {
+        $bins[] = $row;
+    }
+
+    header('Content-Type: application/json');
+    echo json_encode(['success' => true, 'bins' => $bins]);
+    exit;
+}
+
+// Fetch all bins for initial render (optional fallback)
+$bins = [];
+$bins_query = "SELECT bins.*, CONCAT(u.first_name, ' ', u.last_name) AS janitor_name FROM bins LEFT JOIN users u ON bins.assigned_to = u.user_id ORDER BY bins.created_at DESC";
+$bins_result = $conn->query($bins_query);
+if ($bins_result) {
+    while ($row = $bins_result->fetch_assoc()) {
+        $bins[] = $row;
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -212,32 +294,114 @@ if ($janitors_result) {
   <script src="js/dashboard.js"></script>
   <script>
     document.addEventListener('DOMContentLoaded', function() {
-      loadAllBins();
-      
-      const addBinModal = document.getElementById('addBinModal');
-      if (addBinModal) {
-        addBinModal.addEventListener('show.bs.modal', function() {
-          loadJanitorsForBinForm();
-        });
-      }
-      
-      // Search functionality
-      document.getElementById('searchBinsInput').addEventListener('keyup', function() {
-        const searchTerm = this.value.toLowerCase();
-        document.querySelectorAll('#allBinsTableBody tr').forEach(row => {
-          const text = row.textContent.toLowerCase();
-          row.style.display = text.includes(searchTerm) ? '' : 'none';
-        });
-      });
+        function refreshBinsTable(filter = 'all') {
+            $.ajax({
+                url: 'bins.php',
+                method: 'GET',
+                data: { action: 'load_bins', filter: filter },
+                dataType: 'json',
+                success: function(response) {
+                    if (!response || !response.success) return;
+                    const tbody = $('#allBinsTableBody');
+                    tbody.empty();
 
-      // Filter functionality
-      document.querySelectorAll('#filterBinsDropdown + .dropdown-menu .dropdown-item').forEach(item => {
-        item.addEventListener('click', function(e) {
-          e.preventDefault();
-          const filter = this.getAttribute('data-filter');
-          loadAllBins(filter);
+                    if (!response.bins || response.bins.length === 0) {
+                        tbody.html('<tr><td colspan="7" class="text-center py-4 text-muted">No bins found</td></tr>');
+                        return;
+                    }
+
+                    response.bins.forEach(bin => {
+                        const statusClass = bin.status === 'full' ? 'danger' : (bin.status === 'empty' ? 'success' : 'warning');
+                        tbody.append(`
+                            <tr>
+                                <td>${bin.bin_code}</td>
+                                <td>${bin.location}</td>
+                                <td>${bin.type}</td>
+                                <td><span class="badge bg-${statusClass}">${bin.status}</span></td>
+                                <td class="d-none d-lg-table-cell">${bin.capacity}%</td>
+                                <td class="d-none d-md-table-cell">${bin.janitor_name || 'Unassigned'}</td>
+                                <td class="text-end">
+                                    <button class="btn btn-sm btn-primary edit-bin" data-bin-id="${bin.bin_id}">
+                                        <i class="fas fa-edit"></i>
+                                    </button>
+                                </td>
+                            </tr>
+                        `);
+                    });
+                },
+                error: function(xhr, status, err) {
+                    console.error('Failed to load bins', err);
+                }
+            });
+        }
+
+        function saveNewBin() {
+            const formData = {
+                action: 'add_bin',
+                bin_code: document.getElementById('binCode').value.trim(),
+                location: document.getElementById('binLocation').value.trim(),
+                bin_type: document.getElementById('binType').value,
+                capacity: document.getElementById('binCapacity').value,
+                status: document.getElementById('binStatus').value,
+                assigned_janitor: document.getElementById('binAssignedJanitor').value || ''
+            };
+
+            if (!formData.bin_code || !formData.location || !formData.bin_type || !formData.status) {
+                alert('Please fill in all required fields');
+                return;
+            }
+
+            $.ajax({
+                url: window.location.pathname,
+                method: 'POST',
+                data: formData,
+                dataType: 'json',
+                success: function(response) {
+                    if (response && response.success && response.bin) {
+                        // Prefer reloading table to keep ordering consistent
+                        refreshBinsTable();
+
+                        document.getElementById('addBinForm').reset();
+                        $('#addBinModal').modal('hide');
+                        alert('Bin added successfully!');
+                    } else {
+                        alert((response && response.error) ? response.error : 'Failed to add bin');
+                    }
+                },
+                error: function(xhr, status, err) {
+                    console.error('Error saving bin:', err);
+                    alert('Error occurred while saving bin');
+                }
+            });
+        }
+
+        // Attach handlers
+        const saveBtn = document.querySelector('#addBinModal .btn-primary');
+        if (saveBtn) saveBtn.onclick = saveNewBin;
+
+        // Search filtering (client-side)
+        const searchInput = document.getElementById('searchBinsInput');
+        if (searchInput) {
+            searchInput.addEventListener('keyup', function() {
+                const searchTerm = this.value.toLowerCase();
+                document.querySelectorAll('#allBinsTableBody tr').forEach(row => {
+                    const text = row.textContent.toLowerCase();
+                    row.style.display = text.includes(searchTerm) ? '' : 'none';
+                });
+            });
+        }
+
+        // Filter dropdown - uses data-filter on items
+        document.querySelectorAll('#filterBinsDropdown + .dropdown-menu .dropdown-item').forEach(item => {
+            item.addEventListener('click', function(e) {
+                e.preventDefault();
+                const filter = this.getAttribute('data-filter') || 'all';
+                refreshBinsTable(filter);
+            });
         });
-      });
+
+        // Initial load
+        refreshBinsTable();
     });
   </script>
 </body>

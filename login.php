@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
 </head>
 <body>
+  <?php include_once __DIR__ . '/includes/header.php'; ?>
 
   <div class="login-container">
     <div class="login-wrapper">
